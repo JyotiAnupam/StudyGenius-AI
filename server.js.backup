@@ -1,0 +1,119 @@
+// server.js - Complete with RAG Endpoints
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const multer = require('multer');
+const fs = require('fs');
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+// Import RAG functions
+const { addContentToRAG, generateFlashcardsFromContent, generateQuizFromContent, 
+        generateSummaryFromContent, askQuestionFromContent, getUserContent, 
+        deleteContent, extractTextFromPDF, extractTextFromTXT } = require('./rag');
+
+// Configure multer for file upload
+const storage = multer.diskStorage({
+    destination: './uploads/',
+    filename: (req, file, cb) => cb(null, Date.now() + '-' + file.originalname)
+});
+const upload = multer({ storage: storage });
+
+// Create uploads folder if not exists
+if (!fs.existsSync('./uploads')) fs.mkdirSync('./uploads');
+
+// ============ HEALTH CHECK ============
+app.get('/health', (req, res) => {
+    res.json({ status: "AI Engine Running", timestamp: new Date().toISOString() });
+});
+
+// ============ RAG ENDPOINTS ============
+
+// 1. Upload file (PDF/TXT) or text
+app.post('/api/upload', upload.single('file'), async (req, res) => {
+    const { userId, text } = req.body;
+    let extractedText = '';
+    let fileName = '';
+    let fileType = '';
+    
+    try {
+        if (req.file) {
+            fileName = req.file.originalname;
+            fileType = fileName.endsWith('.pdf') ? 'pdf' : 'txt';
+            if (fileType === 'pdf') {
+                extractedText = await extractTextFromPDF(req.file.path);
+            } else {
+                extractedText = await extractTextFromTXT(req.file.path);
+            }
+            fs.unlinkSync(req.file.path);
+        } else if (text) {
+            extractedText = text;
+            fileName = `note_${Date.now()}.txt`;
+            fileType = 'text';
+        } else {
+            return res.status(400).json({ error: 'No file or text provided' });
+        }
+        
+        const result = await addContentToRAG(userId, extractedText, fileName, fileType);
+        res.json(result);
+    } catch (error) {
+        console.error('Upload error:', error);
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// 2. Generate Flashcards from uploaded content
+app.post('/api/generate/flashcards', async (req, res) => {
+    const { userId, numCards = 8 } = req.body;
+    const result = await generateFlashcardsFromContent(userId, numCards);
+    res.json(result);
+});
+
+// 3. Generate Quiz from uploaded content
+app.post('/api/generate/quiz', async (req, res) => {
+    const { userId, numQuestions = 10 } = req.body;
+    const result = await generateQuizFromContent(userId, numQuestions);
+    res.json(result);
+});
+
+// 4. Generate Summary from uploaded content
+app.post('/api/summarize', async (req, res) => {
+    const { userId, level = 'detailed' } = req.body;
+    const result = await generateSummaryFromContent(userId, level);
+    res.json(result);
+});
+
+// 5. Ask question (RAG)
+app.post('/api/ask', async (req, res) => {
+    const { userId, question } = req.body;
+    const result = await askQuestionFromContent(userId, question);
+    res.json(result);
+});
+
+// 6. Get all user content
+app.get('/api/contents/:userId', async (req, res) => {
+    const { userId } = req.params;
+    const result = await getUserContent(userId);
+    res.json(result);
+});
+
+// 7. Delete content
+app.delete('/api/contents/:userId/:contentId', async (req, res) => {
+    const { userId, contentId } = req.params;
+    const result = await deleteContent(userId, parseInt(contentId));
+    res.json(result);
+});
+
+// ============ START SERVER ============
+const PORT = process.env.PORT || 5001;
+app.listen(PORT, () => {
+    console.log(`🤖 AI Engine running on port ${PORT}`);
+    console.log(`✅ GET  /health`);
+    console.log(`✅ POST /api/upload (Upload PDF/TXT/Text)`);
+    console.log(`✅ POST /api/generate/flashcards`);
+    console.log(`✅ POST /api/generate/quiz`);
+    console.log(`✅ POST /api/summarize`);
+    console.log(`✅ POST /api/ask (RAG Question Answering)`);
+});
